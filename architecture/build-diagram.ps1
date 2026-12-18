@@ -98,8 +98,8 @@ Person users 376 60 'Customers &amp; riders (browser)'
 
 Box cloud  20 150 1170 940 'AWS Cloud · account onward-logistics' $S.cloud
 Box region 40 190 890 880 'Region eu-west-1 (Ireland) · test · stack onward-test-orders' $S.region
-Box prod   950 190 220 150 'Region eu-central-1 (Frankfurt) · prod' $S.region
-Box prodNote 965 240 195 70 'Same SAM template, deploys<br>with no edits. Not deployed<br>(only one environment runs).' $S.text
+Box prod   950 190 220 150 'Region eu-central-1 (Frankfurt) · prod · stack onward-prod-orders' $S.region
+Box prodNote 965 255 195 70 'Same template and package as<br>test, deployed only after test<br>passes. Own site, users, data.' $S.text
 
 # public endpoints
 Box band 60 220 680 160 'Public endpoints · HTTPS (everything else is private)' $S.public
@@ -164,16 +164,18 @@ Edge p6 bus gCust event 'OrderDelivered' 'exitX=0.757;exitY=1;entryX=0.5;entryY=
 
 # operations column
 Box gOps 760 220 160 540 'Operations &amp; security' $S.service
-Icon cw 816 255 'cloudwatch_2' 'mgmt' '<b>CloudWatch</b><br>alarm on every DLQ'
-Icon sm 816 375 'secrets_manager' 'sec' '<b>Secrets Manager</b><br>Amplify GitHub token'
-Icon iam 816 495 'identity_and_access_management' 'sec' '<b>IAM</b><br>one role per function'
-Icon cfn 816 615 'cloudformation' 'mgmt' '<b>CloudFormation</b><br>SAM stack'
+Icon cw 816 245 'cloudwatch_2' 'mgmt' '<b>CloudWatch</b><br>alarm on every DLQ'
+Icon iam 816 335 'identity_and_access_management' 'sec' '<b>IAM</b><br>one role per function'
+Icon ssm 816 425 'systems_manager' 'mgmt' '<b>Parameter Store</b><br>emails, pipeline settings'
+Icon pipe 816 530 'codepipeline' 'mgmt' '<b>CodePipeline</b><br>test, build, deploy'
+Icon cfn 816 650 'cloudformation' 'mgmt' '<b>CloudFormation</b><br>SAM stack'
 
 # GitHub
 Box gh 1210 552 240 160 'GitHub' $S.github
-Box ghRepo 1225 587 210 105 '<b>Repo</b> week6-aws-lab-serverless-orders<br>SAM template, Python, web app<br>Actions: sam pipeline (OIDC)' $S.card
-Edge b1 ghRepo cfn build 'sam deploy (OIDC role, no keys)' 'exitX=0;exitY=0.5;entryX=1;entryY=0.5;'
-Edge b2 ghRepo prod build 'same template' 'exitX=0.5;exitY=0;entryX=0.5;entryY=1;dashed=1;' @(@(1330, 450), @(1060, 450))
+Box ghRepo 1225 587 210 105 '<b>Repo</b> week6-aws-lab-serverless-orders<br>SAM template, Python, web app<br>Actions: tests on pull requests only' $S.card
+Edge b1 ghRepo pipe build 'push to main (CodeConnections)' 'exitX=0;exitY=0.5;entryX=1;entryY=0.8;' @(@(1100, 640), @(1100, 568))
+Edge b3 pipe cfn build '' 'exitX=0.5;exitY=1;entryX=0.5;entryY=0;'
+Edge b2 pipe prod build 'then deploy prod' 'exitX=1;exitY=0.2;entryX=0.5;entryY=1;' @(, @(1060, 540))
 EndPage 'p1' '1 Overview' 1470 1110
 
 # =====================================================================
@@ -312,20 +314,35 @@ Edge f4 fn idem aux "$(N 4) check, then record"
 Edge f6 fn sns call 'send once'
 Edge f7 dlq alarm aux 'message count'
 
-Box gh 20 750 820 140 'GitHub · ghaby27/week6-aws-lab-serverless-orders' $S.github
+Box gh 20 750 820 140 'GitHub · week6-aws-lab-serverless-orders' $S.github
 Box repo 40 790 320 80 '<b>Repo</b><br>template.yaml (SAM) · Python functions · web app<br>no keys or tokens committed' $S.card
-Box actions 480 790 340 80 '<b>GitHub Actions</b> (sam pipeline)<br>OIDC role, no stored AWS keys<br>build &#8594; test &#8594; prod (manual)' $S.card
-Edge g1 repo actions build 'push to main'
+Box actions 480 790 340 80 '<b>GitHub Actions</b> (ci.yml)<br>tests on pull requests only<br>deploys nothing' $S.card
+Edge g1 repo actions build 'pull request'
 
-Box cloud2 20 940 820 230 'AWS Cloud · account onward-logistics' $S.cloud
-Box rTest 40 980 380 170 'Region eu-west-1 (Ireland) · test' $S.region
-Box rProd 440 980 380 170 'Region eu-central-1 (Frankfurt) · prod' $S.region
-Icon cfnT 300 1040 'cloudformation' 'mgmt' '<b>CloudFormation</b><br>onward-test-orders<br>deployed'
-Icon smT 100 1040 'secrets_manager' 'sec' '<b>Secrets Manager</b><br>Amplify GitHub token<br>(not in the repo)'
-Icon cfnP 680 1040 'cloudformation' 'mgmt' '<b>CloudFormation</b><br>onward-prod-orders<br>same template, not deployed'
-Edge g2 actions cfnT build 'sam deploy (test)' 'exitX=0.118;exitY=1;entryX=0.5;entryY=0;' @(@(520, 910), @(324, 910))
-Edge g3 actions cfnP build 'sam deploy (prod, when approved)' 'exitX=0.647;exitY=1;entryX=0.5;entryY=0;dashed=1;'
-EndPage 'p4' '4 Failures and deploy' 1130 1190
+Box cloud2 20 940 820 370 'AWS Cloud · account onward-logistics' $S.cloud
+Box pipe 40 980 780 110 'AWS CodePipeline · onward-orders · runs in eu-west-1 · built once, promoted test &#8594; prod' $S.service
+Box s1 56 1012 136 66 '<b>Source</b><br>main branch<br>CodeConnections' $S.card
+Box s2 208 1012 136 66 '<b>Unit test</b><br>pytest, sam validate<br>CodeBuild' $S.card
+Box s3 360 1012 136 66 '<b>Build</b><br>sam build, package<br>once, both Regions' $S.card
+Box s4 512 1012 136 66 '<b>Deploy test</b><br>CloudFormation<br>+ publish web app' $S.card
+Box s5 664 1012 136 66 '<b>Deploy prod</b><br>same package<br>+ publish web app' $S.card
+Edge g2 repo s1 build 'push to main' 'exitX=0.5;exitY=1;entryX=0;entryY=0.5;' @(@(200, 910), @(30, 910), @(30, 1045))
+Edge s12 s1 s2 build ''
+Edge s23 s2 s3 build ''
+Edge s34 s3 s4 build ''
+Edge s45 s4 s5 build ''
+
+Box rTest 40 1120 380 170 'Region eu-west-1 (Ireland) · test' $S.region
+Box rProd 440 1120 380 170 'Region eu-central-1 (Frankfurt) · prod' $S.region
+Icon ssmT 75 1175 'systems_manager' 'mgmt' '<b>Parameter Store</b><br>emails, pipeline<br>settings'
+Icon cfnT 317 1175 'cloudformation' 'mgmt' '<b>CloudFormation</b><br>onward-test-orders'
+Icon ampT 196 1175 'amplify' 'sec' '<b>Amplify Hosting</b><br>test web app'
+Icon ssmP 475 1175 'systems_manager' 'mgmt' '<b>Parameter Store</b><br>emails'
+Icon cfnP 717 1175 'cloudformation' 'mgmt' '<b>CloudFormation</b><br>onward-prod-orders'
+Icon ampP 596 1175 'amplify' 'sec' '<b>Amplify Hosting</b><br>prod web app'
+Edge g3 s4 cfnT build 'deploy' 'exitX=0.25;exitY=1;entryX=0.5;entryY=0;' @(@(546, 1100), @(341, 1100))
+Edge g4 s5 cfnP build 'deploy' 'exitX=0.5735;exitY=1;entryX=0.5;entryY=0;'
+EndPage 'p4' '4 Failures and deploy' 1130 1330
 
 # ---------- write ----------
 $xml = "<mxfile host=`"app.diagrams.net`" agent=`"onward-week6`">`n" + ($pages -join "`n") + "`n</mxfile>`n"

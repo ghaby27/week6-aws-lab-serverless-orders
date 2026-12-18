@@ -23,7 +23,7 @@ Onward Logistics wants customers to place orders, riders to hear about them at o
 | Environment | Region | Stack | State |
 |-------------|--------|-------|-------|
 | test | eu-west-1 | `onward-test-orders` | deployed by the pipeline on every push to `main` |
-| prod | eu-central-1 | `onward-prod-orders` | in the pipeline, switched off: not deployed |
+| prod | eu-central-1 | `onward-prod-orders` | deployed by the pipeline once test has deployed |
 
 Only the `Env` parameter and the Region differ between the two.
 
@@ -36,7 +36,7 @@ GitHub only holds the code. The release runs in AWS, in a CodePipeline generated
 3. **UnitTest**: unit tests and `sam validate --lint`. Nothing goes further if they fail.
 4. **BuildAndPackage**: `sam build` once, then `sam package` uploads the code to each environment's artifacts bucket.
 5. **DeployTest**: CloudFormation deploys the packaged template to test, then the site in `frontend/` is published to that stack's Amplify app with a `config.js` written from the stack's outputs.
-6. **DeployProd**: the same package and steps for production. The way into this stage is closed (`DisableInboundStageTransitions` in [codepipeline.yaml](codepipeline.yaml)), so production is not deployed. Removing that entry switches it on.
+6. **DeployProd**: the same package and steps for production. It runs only after test has deployed and its site has published, so a release that breaks test never reaches production.
 
 The artifacts buckets and the roles CloudFormation deploys with come from `sam pipeline bootstrap`, one stack per environment. Their pipeline execution roles trust only the pipeline's CodeBuild role. Their names, and the repository, are kept in SSM Parameter Store under `/onward/pipeline/`, so nothing account-specific is written in this repository.
 

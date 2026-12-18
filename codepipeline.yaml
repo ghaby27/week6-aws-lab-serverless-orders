@@ -93,11 +93,6 @@ Resources:
           ArtifactStore:
             Type: S3
             Location: !Ref ProdArtifactBucket
-      # Production is part of the pipeline but its way in is closed. Remove this
-      # entry (and push) to let releases flow on to production.
-      DisableInboundStageTransitions:
-        - StageName: DeployProd
-          Reason: Production is not deployed in this lab.
       Stages:
         - Name: Source
           Actions:
