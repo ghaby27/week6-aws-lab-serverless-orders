@@ -775,6 +775,80 @@ Resources:
       LogGroupName: !Sub /aws/lambda/onward-${Env}-deliveries-outbox
       RetentionInDays: 14
 
+  # ---------------------------------------------------------------------------
+  # Customer alerts: OrderDelivered -> one SES email to that customer only.
+  # ---------------------------------------------------------------------------
+  CustomerNotifierFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-customer-notifier
+      CodeUri: src/customer_notifier/
+      Handler: app.handler
+      LoggingConfig:
+        LogGroup: !Ref CustomerNotifierLogs
+      Layers: [!Ref CommonLayer]
+      Environment:
+        Variables:
+          SENT_LOG_TABLE: !Ref SentLogTable
+          USER_POOL_ID: !Ref UserPool
+          SENDER_EMAIL: !Ref SenderEmail
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: cognito-idp:ListUsers
+              Resource: !GetAtt UserPool.Arn
+            - Effect: Allow
+              Action: ses:SendEmail
+              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*
+            - Effect: Allow
+              Action: [dynamodb:PutItem, dynamodb:DeleteItem]
+              Resource: !GetAtt SentLogTable.Arn
+      Events:
+        CustomerAlerts:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt CustomerAlertsQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+
+  CustomerNotifierLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-customer-notifier
+      RetentionInDays: 14
+
+  # Orders service: OrderDelivered -> the order shows as delivered.
+  OrderStatusFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-order-status-updater
+      CodeUri: src/order_status_updater/
+      Handler: app.handler
+      LoggingConfig:
+        LogGroup: !Ref OrderStatusLogs
+      Layers: [!Ref CommonLayer]
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt OrdersTable.Arn
+      Events:
+        OrderStatus:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt OrderStatusQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+
+  OrderStatusLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-order-status-updater
+      RetentionInDays: 14
+
 Outputs:
   ApiUrl:
     Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/api

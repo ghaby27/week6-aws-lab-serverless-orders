@@ -43,6 +43,7 @@ def to_event(record):
         "eventId": f"{delivery['orderId']}#DELIVERED",
         "orderId": delivery["orderId"],
         "customerId": delivery["customerId"],
+        "description": delivery.get("description", ""),
         "deliveredAt": delivery["deliveredAt"],
         "photoKey": delivery["photoKey"],
     }
