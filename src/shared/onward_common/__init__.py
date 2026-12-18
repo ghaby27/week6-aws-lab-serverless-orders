@@ -65,6 +65,26 @@ def error(status, message):
 
 
 # ---------------------------------------------------------------------------
+# Outbox publishing
+# ---------------------------------------------------------------------------
+
+def publish_all(events_client, entries):
+    """Send entries to EventBridge, 10 at a time, and raise if any is refused.
+
+    PutEvents can succeed as a call while refusing single entries, so the
+    result is checked: raising makes Lambda retry the stream batch instead of
+    losing an event silently.
+    """
+    for start in range(0, len(entries), 10):
+        batch = entries[start:start + 10]
+        result = events_client.put_events(Entries=batch)
+        if result.get("FailedEntryCount"):
+            failed = [e for e in result["Entries"] if e.get("ErrorCode")]
+            raise RuntimeError(f"{len(failed)} of {len(batch)} events not accepted: {failed[:3]}")
+    return len(entries)
+
+
+# ---------------------------------------------------------------------------
 # Queue consumers
 # ---------------------------------------------------------------------------
 

@@ -199,8 +199,9 @@ Resources:
               SSEAlgorithm: AES256
       CorsConfiguration:
         CorsRules:
-          # Narrowed to the Amplify domain once the frontend is added.
-          - AllowedMethods: [PUT]
+          # The browser uploads with a presigned POST form. Narrowed to the
+          # Amplify domain once the frontend is added.
+          - AllowedMethods: [POST]
             AllowedOrigins: ["*"]
             AllowedHeaders: ["*"]
             MaxAge: 3000
@@ -678,6 +679,100 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub /aws/lambda/onward-${Env}-delivery-intake
+      RetentionInDays: 14
+
+  # Riders only. Photos go from the browser straight to S3 with a presigned
+  # form; this function only signs the form and checks the upload landed.
+  DeliveriesApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-deliveries-api
+      CodeUri: src/deliveries_api/
+      Handler: app.handler
+      LoggingConfig:
+        LogGroup: !Ref DeliveriesApiLogs
+      Layers: [!Ref CommonLayer]
+      Environment:
+        Variables:
+          DELIVERIES_TABLE: !Ref DeliveriesTable
+          PHOTOS_BUCKET: !Ref PhotosBucket
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt DeliveriesTable.Arn
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !Sub ${DeliveriesTable.Arn}/index/byStatus
+            # PutObject is what the presigned form grants the browser; GetObject
+            # lets the function check the upload exists (HeadObject).
+            - Effect: Allow
+              Action: [s3:PutObject, s3:GetObject]
+              Resource: !Sub ${PhotosBucket.Arn}/deliveries/*
+      Events:
+        ListOpen:
+          Type: Api
+          Properties:
+            RestApiId: !Ref Api
+            Path: /deliveries
+            Method: GET
+        PhotoUrl:
+          Type: Api
+          Properties:
+            RestApiId: !Ref Api
+            Path: /deliveries/{orderId}/photo-url
+            Method: POST
+        Complete:
+          Type: Api
+          Properties:
+            RestApiId: !Ref Api
+            Path: /deliveries/{orderId}/complete
+            Method: POST
+
+  DeliveriesApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-deliveries-api
+      RetentionInDays: 14
+
+  # Transactional outbox for the Deliveries service: OPEN -> DELIVERED becomes
+  # OrderDelivered, from the saved row.
+  DeliveriesOutboxFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-deliveries-outbox
+      CodeUri: src/deliveries_outbox/
+      Handler: app.handler
+      LoggingConfig:
+        LogGroup: !Ref DeliveriesOutboxLogs
+      Layers: [!Ref CommonLayer]
+      Environment:
+        Variables:
+          EVENT_BUS_NAME: !Ref EventBus
+      Policies:
+        - EventBridgePutEventsPolicy:
+            EventBusName: !Ref EventBus
+      Events:
+        DeliveriesStream:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt DeliveriesTable.StreamArn
+            StartingPosition: TRIM_HORIZON
+            BatchSize: 10
+            BisectBatchOnFunctionError: true
+            MaximumRetryAttempts: 5
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"eventName": ["MODIFY"], "dynamodb": {"OldImage": {"status": {"S": ["OPEN"]}}, "NewImage": {"status": {"S": ["DELIVERED"]}}}}'
+            DestinationConfig:
+              OnFailure:
+                Type: SQS
+                Destination: !GetAtt OutboxFailureQueue.Arn
+
+  DeliveriesOutboxLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-deliveries-outbox
       RetentionInDays: 14
 
 Outputs:

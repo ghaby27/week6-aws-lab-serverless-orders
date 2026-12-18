@@ -15,7 +15,7 @@ import os
 import boto3
 from boto3.dynamodb.types import TypeDeserializer
 
-from onward_common import log
+from onward_common import log, publish_all
 
 events = boto3.client("events")
 BUS = os.environ["EVENT_BUS_NAME"]
@@ -46,12 +46,6 @@ def to_event(record):
 
 def handler(event, _context):
     entries = [to_event(r) for r in event.get("Records", []) if r.get("eventName") == "INSERT"]
-    for start in range(0, len(entries), 10):  # PutEvents takes at most 10 entries
-        batch = entries[start:start + 10]
-        result = events.put_events(Entries=batch)
-        if result.get("FailedEntryCount"):
-            failed = [e for e in result["Entries"] if e.get("ErrorCode")]
-            # Raising makes Lambda retry the batch; a partial failure must not pass silently.
-            raise RuntimeError(f"{len(failed)} of {len(batch)} events not accepted: {failed[:3]}")
-    log.info("published %d OrderPlaced events", len(entries))
-    return {"published": len(entries)}
+    published = publish_all(events, entries)
+    log.info("published %d OrderPlaced events", published)
+    return {"published": published}
