@@ -62,3 +62,56 @@ def response(status, body=None):
 
 def error(status, message):
     return response(status, {"message": message})
+
+
+# ---------------------------------------------------------------------------
+# Queue consumers
+# ---------------------------------------------------------------------------
+
+def handle_sqs_batch(event, handle):
+    """Run handle(detail, envelope) for each EventBridge event in an SQS batch.
+
+    Returns a partial batch response: only the messages that failed go back to
+    the queue (and, after 3 tries, to its dead-letter queue). One bad message
+    never holds up the good ones next to it.
+    """
+    failures = []
+    for record in event.get("Records", []):
+        try:
+            envelope = json.loads(record["body"])
+            handle(envelope["detail"], envelope)
+        except Exception:
+            log.exception("message %s failed", record.get("messageId"))
+            failures.append({"itemIdentifier": record["messageId"]})
+    return {"batchItemFailures": failures}
+
+
+def run_once(table, key, action, keep_days=30):
+    """Do action() at most once for key, using a conditional write.
+
+    The key is claimed first. If the claim already exists, this is a repeat
+    (a retry, a duplicate delivery or a replay) and nothing happens. If the
+    action fails, the claim is removed so the retry can do it.
+
+    Returns True if the action ran, False if it was a repeat.
+    """
+    import time
+
+    from botocore.exceptions import ClientError
+
+    try:
+        table.put_item(
+            Item={"eventKey": key, "expiresAt": int(time.time()) + keep_days * 86400},
+            ConditionExpression="attribute_not_exists(eventKey)",
+        )
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            log.info("repeat of %s ignored", key)
+            return False
+        raise
+    try:
+        action()
+    except Exception:
+        table.delete_item(Key={"eventKey": key})
+        raise
+    return True

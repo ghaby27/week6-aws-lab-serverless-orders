@@ -609,6 +609,77 @@ Resources:
       LogGroupName: !Sub /aws/lambda/onward-${Env}-orders-outbox
       RetentionInDays: 14
 
+  # ---------------------------------------------------------------------------
+  # Rider alerts: OrderPlaced -> one email to every rider (via the topic).
+  # ---------------------------------------------------------------------------
+  RiderNotifierFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-rider-notifier
+      CodeUri: src/rider_notifier/
+      Handler: app.handler
+      LoggingConfig:
+        LogGroup: !Ref RiderNotifierLogs
+      Layers: [!Ref CommonLayer]
+      Environment:
+        Variables:
+          SENT_LOG_TABLE: !Ref SentLogTable
+          RIDERS_TOPIC_ARN: !Ref RidersTopic
+      Policies:
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt RidersTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:PutItem, dynamodb:DeleteItem]
+              Resource: !GetAtt SentLogTable.Arn
+      Events:
+        RiderAlerts:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt RiderAlertsQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+
+  RiderNotifierLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-rider-notifier
+      RetentionInDays: 14
+
+  # ---------------------------------------------------------------------------
+  # Deliveries service: OrderPlaced -> an open delivery. Owns the deliveries table.
+  # ---------------------------------------------------------------------------
+  DeliveryIntakeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-delivery-intake
+      CodeUri: src/delivery_intake/
+      Handler: app.handler
+      LoggingConfig:
+        LogGroup: !Ref DeliveryIntakeLogs
+      Layers: [!Ref CommonLayer]
+      Environment:
+        Variables:
+          DELIVERIES_TABLE: !Ref DeliveriesTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt DeliveriesTable.Arn
+      Events:
+        DeliveryIntake:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt DeliveryIntakeQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+
+  DeliveryIntakeLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-delivery-intake
+      RetentionInDays: 14
+
 Outputs:
   ApiUrl:
     Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/api
