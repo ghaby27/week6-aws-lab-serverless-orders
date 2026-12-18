@@ -35,6 +35,8 @@ sam pipeline bootstrap --stage test --region eu-west-1 --permissions-provider oi
   --github-org ghaby27 --github-repo week6-aws-lab-serverless-orders --deployment-branch main
 ```
 
+This repository uses GitHub's immutable OIDC subject (owner and repository IDs included), so after bootstrapping, each pipeline stack's `SubjectClaim` parameter is set to `repo:ghaby27@332540436/week6-aws-lab-serverless-orders@1501578352:ref:refs/heads/main`.
+
 Before the first deploy in a Region, store the two email addresses in SSM Parameter Store there. The template reads them at deploy time, so they never appear in the repository:
 
 ```bash

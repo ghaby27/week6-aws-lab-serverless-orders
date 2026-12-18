@@ -6,7 +6,9 @@
 # The roles and buckets below were created by `sam pipeline bootstrap`
 # (stacks aws-sam-cli-managed-<stage>-pipeline-resources). They are
 # identifiers, not secrets. Jobs use no GitHub environment, because the
-# deploy roles trust the token of the main branch (repo:...:ref:refs/heads/main).
+# deploy roles trust the token of the main branch only. This repository uses
+# GitHub's immutable OIDC subject, so the roles' SubjectClaim parameter is
+# repo:ghaby27@332540436/week6-aws-lab-serverless-orders@1501578352:ref:refs/heads/main
 
 name: pipeline
 
