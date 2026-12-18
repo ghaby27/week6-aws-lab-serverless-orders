@@ -114,7 +114,7 @@ Edge o3 users apigw pub "$(N 3) API calls + token" 'exitX=1;exitY=0.5;entryX=0.5
 Box gOrders 60 420 330 250 'Orders service · owns the orders table' $S.service
 Icon oApi 90 460 'lambda' 'compute' '<b>orders-api</b><br>Lambda'
 Icon oTbl 200 460 'dynamodb' 'db' '<b>orders</b><br>DynamoDB'
-Icon oPipe 310 460 'eventbridge_pipes' 'integ' '<b>Pipe</b> (outbox)<br>OrderPlaced'
+Icon oPipe 310 460 'lambda' 'compute' '<b>orders-outbox</b><br>Lambda'
 Icon oQ 90 580 'sqs' 'integ' 'status queue<br>+ DLQ'
 Icon oFn 200 580 'lambda' 'compute' '<b>status-updater</b><br>Lambda'
 Edge oc1 oApi oTbl call ''
@@ -124,7 +124,7 @@ Edge oc3 oQ oFn call ''
 Box gDeliv 410 420 330 250 'Deliveries service · own table, no customer email' $S.service
 Icon dApi 440 460 'lambda' 'compute' '<b>deliveries-api</b><br>Lambda'
 Icon dTbl 550 460 'dynamodb' 'db' '<b>deliveries</b><br>DynamoDB'
-Icon dPipe 660 460 'eventbridge_pipes' 'integ' '<b>Pipe</b> (outbox)<br>OrderDelivered'
+Icon dPipe 660 460 'lambda' 'compute' '<b>deliveries-outbox</b><br>Lambda'
 Icon dQ 440 580 'sqs' 'integ' 'intake queue<br>+ DLQ'
 Icon dFn 550 580 'lambda' 'compute' '<b>delivery-intake</b><br>Lambda'
 Icon photos 660 580 's3' 'storage' '<b>S3 photos</b><br>private bucket'
@@ -200,7 +200,7 @@ Edge a2c postconf sesv call 'verify address'
 Box gOrders 500 490 300 330 'Orders service' $S.service
 Icon oApi 560 530 'lambda' 'compute' '<b>orders-api</b> Lambda<br>checks the order' 'r'
 Icon oTbl 560 640 'dynamodb' 'db' '<b>DynamoDB</b> onward-test-orders<br>stream on' 'r'
-Icon oPipe 560 750 'eventbridge_pipes' 'integ' '<b>EventBridge Pipe</b> (outbox)<br>new row &#8594; OrderPlaced' 'r'
+Icon oPipe 560 750 'lambda' 'compute' '<b>orders-outbox</b> Lambda<br>new row &#8594; OrderPlaced' 'r'
 Edge a4 apigw oApi call "$(N 4) customers only"
 Edge a5 oApi oTbl call "$(N 5) save order"
 Edge a6 oTbl oPipe call "$(N 6) change stream"
@@ -251,7 +251,7 @@ Edge b3 rider apigw pub "$(N 3) list jobs, get upload URL, complete" 'exitX=1;ex
 Box gDeliv 340 420 790 330 'Deliveries service' $S.service
 Icon dApi 560 460 'lambda' 'compute' '<b>deliveries-api</b> Lambda<br>open list · upload URL · complete' 'l'
 Icon dTbl 560 570 'dynamodb' 'db' '<b>DynamoDB</b> onward-test-deliveries<br>stream on' 'l'
-Icon dPipe 560 680 'eventbridge_pipes' 'integ' '<b>EventBridge Pipe</b> (outbox)<br>Delivered &#8594; OrderDelivered' 'l'
+Icon dPipe 560 680 'lambda' 'compute' '<b>deliveries-outbox</b> Lambda<br>Delivered &#8594; OrderDelivered' 'l'
 Icon photos 1000 570 's3' 'storage' '<b>S3</b> onward-test-photos<br>Block Public Access · encrypted<br>upload URL valid 5 min'
 Edge b4 apigw dApi call "$(N 4) riders only"
 Edge b4b dApi photos call 'sign upload URL' 'exitX=1;exitY=0.5;entryX=0;entryY=0.5;' @(@(700, 484), @(700, 594))

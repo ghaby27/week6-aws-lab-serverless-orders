@@ -20,7 +20,7 @@ Each diagram reads top to bottom. The source for all four is one draw.io file wi
 | Orders API | Open deliveries and both email flows continue | New orders are accepted again |
 | Order-status updater | The customer email is not affected | The order shows Delivered |
 | A message that always fails | Other messages keep flowing | After 3 tries it moves to the DLQ, the alarm emails the owner, and it is redriven after the fix |
-| API crashes right after saving | The Pipe reads the table's stream | The saved order is still announced (outbox) |
+| API crashes right after saving | The outbox Lambda reads the table's stream | The saved order is still announced (outbox) |
 
 ## Files
 
