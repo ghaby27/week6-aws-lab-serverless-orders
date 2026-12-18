@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Onward Logistics</title>
+  <link rel="stylesheet" href="styles.css">
+  <!-- Written by the Amplify build from the stack outputs; not in the repository. -->
+  <script src="config.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Onward <span>Logistics</span></h1>
+    <div id="who" hidden>
+      <span id="who-email"></span> <span id="who-role" class="badge"></span>
+      <button id="sign-out" class="link">Sign out</button>
+    </div>
+  </header>
+
+  <p id="notice" role="status" hidden></p>
+
+  <main>
+    <!-- Sign in / sign up -->
+    <section id="auth-view" hidden>
+      <div class="tabs">
+        <button data-tab="sign-in" class="active">Sign in</button>
+        <button data-tab="sign-up">New customer</button>
+      </div>
+
+      <form id="sign-in" class="card">
+        <label>Email <input name="email" type="email" autocomplete="username" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit">Sign in</button>
+        <p class="hint">Riders: use the temporary password from your welcome email the first time.</p>
+      </form>
+
+      <form id="sign-up" class="card" hidden>
+        <label>Email <input name="email" type="email" autocomplete="username" required></label>
+        <label>Password <input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+        <p class="hint">At least 8 characters with upper and lower case, a number and a symbol.</p>
+        <button type="submit">Create account</button>
+      </form>
+
+      <form id="confirm" class="card" hidden>
+        <p>We emailed a code to <strong id="confirm-email"></strong>.</p>
+        <label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" required></label>
+        <button type="submit">Confirm email</button>
+        <p class="hint">You'll also get an email from Amazon Web Services; click its link so we can tell you when parcels arrive.</p>
+      </form>
+
+      <form id="new-password" class="card" hidden>
+        <p>Choose your own password to finish setting up your rider account.</p>
+        <label>New password <input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+        <button type="submit">Save password</button>
+      </form>
+    </section>
+
+    <!-- Customers -->
+    <section id="customer-view" hidden>
+      <form id="order-form" class="card">
+        <h2>Send a parcel</h2>
+        <label>What are we delivering? <input name="description" maxlength="500" required></label>
+        <label>Delivery address <textarea name="address" rows="2" maxlength="500" required></textarea></label>
+        <button type="submit">Place order</button>
+      </form>
+      <div class="card">
+        <div class="row"><h2>Your orders</h2><button class="link" id="refresh-orders">Refresh</button></div>
+        <table>
+          <thead><tr><th>Placed</th><th>Parcel</th><th>Address</th><th>Status</th></tr></thead>
+          <tbody id="orders"></tbody>
+        </table>
+        <p id="no-orders" class="hint" hidden>No orders yet.</p>
+      </div>
+    </section>
+
+    <!-- Riders -->
+    <section id="rider-view" hidden>
+      <div class="row"><h2>Open deliveries</h2><button class="link" id="refresh-deliveries">Refresh</button></div>
+      <div id="deliveries"></div>
+      <p id="no-deliveries" class="hint" hidden>Nothing waiting. New orders are also emailed to you.</p>
+      <template id="delivery-card">
+        <form class="card delivery">
+          <p class="parcel"></p>
+          <p class="address"></p>
+          <p class="hint placed"></p>
+          <label>Photo at the door <input name="photo" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" required></label>
+          <button type="submit">Mark delivered</button>
+        </form>
+      </template>
+    </section>
+  </main>
+</body>
+</html>

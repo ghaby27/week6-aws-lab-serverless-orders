@@ -18,6 +18,21 @@ Parameters:
     Type: AWS::SSM::Parameter::Value<String>
     Default: /onward/orders/alarm-email
     Description: SSM parameter holding the address told when work is set aside.
+  HostFrontend:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: >-
+      Host the web app on Amplify. Turn on only once the GitHub token is stored
+      in Secrets Manager as onward/<Env>/github-token (never in this repository).
+  RepositoryUrl:
+    Type: String
+    Default: https://github.com/ghaby27/week6-aws-lab-serverless-orders
+    Description: Repository Amplify builds the web app from.
+
+Conditions:
+  HasFrontend: !Equals [!Ref HostFrontend, "true"]
+  IsTest: !Equals [!Ref Env, test]
 
 Globals:
   Function:
@@ -199,10 +214,17 @@ Resources:
               SSEAlgorithm: AES256
       CorsConfiguration:
         CorsRules:
-          # The browser uploads with a presigned POST form. Narrowed to the
-          # Amplify domain once the frontend is added.
+          # The browser uploads with a presigned POST form. Only the hosted web
+          # app may do this (plus a local copy of it in test). Until the app is
+          # hosted, any origin, since the signed form is the real guard.
           - AllowedMethods: [POST]
-            AllowedOrigins: ["*"]
+            AllowedOrigins: !If
+              - HasFrontend
+              - !If
+                - IsTest
+                - [!Sub "https://main.${WebApp.DefaultDomain}", "http://localhost:5173"]
+                - [!Sub "https://main.${WebApp.DefaultDomain}"]
+              - ["*"]
             AllowedHeaders: ["*"]
             MaxAge: 3000
 
@@ -849,7 +871,67 @@ Resources:
       LogGroupName: !Sub /aws/lambda/onward-${Env}-order-status-updater
       RetentionInDays: 14
 
+  # ---------------------------------------------------------------------------
+  # Web app on Amplify Hosting, built from this repository's main branch.
+  # The GitHub token is read from Secrets Manager at deploy time with a dynamic
+  # reference, so it never appears in this file, the repository or the logs.
+  # ---------------------------------------------------------------------------
+  WebApp:
+    Type: AWS::Amplify::App
+    Condition: HasFrontend
+    Properties:
+      Name: !Sub onward-${Env}-web
+      Repository: !Ref RepositoryUrl
+      AccessToken: !Sub "{{resolve:secretsmanager:onward/${Env}/github-token}}"
+      Platform: WEB
+      EnvironmentVariables:
+        - Name: ONWARD_API_URL
+          Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/api
+        - Name: ONWARD_REGION
+          Value: !Ref AWS::Region
+        - Name: ONWARD_CLIENT_ID
+          Value: !Ref UserPoolClient
+      # config.js is written from the stack's own outputs, so the same files
+      # serve test and prod.
+      BuildSpec: |
+        version: 1
+        frontend:
+          phases:
+            build:
+              commands:
+                - printf 'window.ONWARD = {"apiUrl": "%s", "region": "%s", "clientId": "%s"};\n' "$ONWARD_API_URL" "$ONWARD_REGION" "$ONWARD_CLIENT_ID" > frontend/config.js
+          artifacts:
+            baseDirectory: frontend
+            files:
+              - '**/*'
+      CustomHeaders: |
+        customHeaders:
+          - pattern: '**/*'
+            headers:
+              - key: Strict-Transport-Security
+                value: max-age=31536000; includeSubDomains
+              - key: X-Content-Type-Options
+                value: nosniff
+              - key: X-Frame-Options
+                value: DENY
+              - key: Referrer-Policy
+                value: same-origin
+              - key: Content-Security-Policy
+                value: "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://*.amazonaws.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+
+  WebBranch:
+    Type: AWS::Amplify::Branch
+    Condition: HasFrontend
+    Properties:
+      AppId: !GetAtt WebApp.AppId
+      BranchName: main
+      EnableAutoBuild: true
+      Stage: !If [IsTest, DEVELOPMENT, PRODUCTION]
+
 Outputs:
+  WebUrl:
+    Condition: HasFrontend
+    Value: !Sub https://main.${WebApp.DefaultDomain}
   ApiUrl:
     Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/api
   UserPoolId:

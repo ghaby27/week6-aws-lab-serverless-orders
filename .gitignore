@@ -8,7 +8,8 @@ __pycache__/
 .venv/
 .pytest_cache/
 
-# Node / frontend
+# Node / frontend (config.js is written by the Amplify build)
+frontend/config.js
 node_modules/
 dist/
 
