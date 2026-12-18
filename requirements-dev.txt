@@ -1,0 +1,3 @@
+# Only needed to run the unit tests locally and in CI (Lambda already has boto3).
+pytest==8.3.4
+boto3==1.35.90

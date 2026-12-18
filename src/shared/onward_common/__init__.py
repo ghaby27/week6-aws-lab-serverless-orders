@@ -1,0 +1,64 @@
+"""Code shared by every function, packaged as one Lambda layer."""
+import json
+import logging
+from decimal import Decimal
+
+log = logging.getLogger()
+log.setLevel(logging.INFO)
+
+CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "Authorization,Content-Type",
+    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+}
+
+
+class Forbidden(Exception):
+    """The caller is signed in but not in the group this route needs."""
+
+
+def claims(event):
+    """The Cognito ID-token claims API Gateway verified for this request."""
+    return ((event.get("requestContext") or {}).get("authorizer") or {}).get("claims") or {}
+
+
+def groups(event):
+    """The caller's Cognito groups.
+
+    A REST API passes claims as strings, so a list arrives as "riders" or
+    "[customers riders]" or "customers,riders". All forms are accepted.
+    """
+    raw = claims(event).get("cognito:groups") or ""
+    if isinstance(raw, list):
+        return {str(g) for g in raw}
+    cleaned = raw.strip().strip("[]").replace(",", " ")
+    return {g for g in cleaned.split() if g}
+
+
+def require_group(event, group):
+    """Return the caller's user ID (sub), or raise Forbidden.
+
+    The page decides what to show, but this check decides what is allowed:
+    a rider's token on a customer route is refused here whatever the page does.
+    """
+    if group not in groups(event):
+        raise Forbidden(group)
+    return claims(event)["sub"]
+
+
+def _default(value):
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    raise TypeError(f"not JSON serialisable: {type(value).__name__}")
+
+
+def response(status, body=None):
+    return {
+        "statusCode": status,
+        "headers": {"Content-Type": "application/json", **CORS_HEADERS},
+        "body": json.dumps(body if body is not None else {}, default=_default),
+    }
+
+
+def error(status, message):
+    return response(status, {"message": message})

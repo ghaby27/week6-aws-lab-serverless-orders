@@ -87,6 +87,8 @@ Resources:
       FunctionName: !Sub onward-${Env}-post-confirmation
       CodeUri: src/post_confirmation/
       Handler: app.handler
+      LoggingConfig:
+        LogGroup: !Ref PostConfirmationLogs
       Environment:
         Variables:
           CUSTOMERS_GROUP: customers
@@ -473,7 +475,143 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlarmTopic]
 
+  # ---------------------------------------------------------------------------
+  # Shared code and the public API.
+  # ---------------------------------------------------------------------------
+  CommonLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: !Sub onward-${Env}-common
+      ContentUri: src/shared/
+      CompatibleRuntimes: [python3.12]
+      CompatibleArchitectures: [arm64]
+      RetentionPolicy: Delete
+    Metadata:
+      BuildMethod: python3.12
+      BuildArchitecture: arm64
+
+  # The only public entry point. Every route needs a valid Cognito ID token;
+  # each function then checks the caller's group itself.
+  Api:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub onward-${Env}-api
+      StageName: api
+      EndpointConfiguration:
+        Type: REGIONAL
+      MethodSettings:
+        - ResourcePath: /*
+          HttpMethod: "*"
+          ThrottlingBurstLimit: 20
+          ThrottlingRateLimit: 10
+      Cors:
+        AllowOrigin: "'*'"
+        AllowHeaders: "'Authorization,Content-Type'"
+        AllowMethods: "'GET,POST,OPTIONS'"
+      Auth:
+        DefaultAuthorizer: CognitoAuth
+        AddDefaultAuthorizerToCorsPreflight: false
+        Authorizers:
+          CognitoAuth:
+            UserPoolArn: !GetAtt UserPool.Arn
+      # Let the browser read 401/403 answers instead of seeing a CORS error.
+      GatewayResponses:
+        DEFAULT_4XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: "'*'"
+              Access-Control-Allow-Headers: "'Authorization,Content-Type'"
+        DEFAULT_5XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: "'*'"
+              Access-Control-Allow-Headers: "'Authorization,Content-Type'"
+
+  # ---------------------------------------------------------------------------
+  # Orders service: takes orders and announces them. Owns the orders table.
+  # ---------------------------------------------------------------------------
+  OrdersApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-orders-api
+      CodeUri: src/orders_api/
+      Handler: app.handler
+      LoggingConfig:
+        LogGroup: !Ref OrdersApiLogs
+      Layers: [!Ref CommonLayer]
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt OrdersTable.Arn
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !Sub ${OrdersTable.Arn}/index/byCustomer
+      Events:
+        PlaceOrder:
+          Type: Api
+          Properties:
+            RestApiId: !Ref Api
+            Path: /orders
+            Method: POST
+        ListOrders:
+          Type: Api
+          Properties:
+            RestApiId: !Ref Api
+            Path: /orders
+            Method: GET
+
+  OrdersApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-orders-api
+      RetentionInDays: 14
+
+  # Transactional outbox: the event comes from the saved row, not from the API.
+  OrdersOutboxFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-orders-outbox
+      CodeUri: src/orders_outbox/
+      Handler: app.handler
+      LoggingConfig:
+        LogGroup: !Ref OrdersOutboxLogs
+      Layers: [!Ref CommonLayer]
+      Environment:
+        Variables:
+          EVENT_BUS_NAME: !Ref EventBus
+      Policies:
+        - EventBridgePutEventsPolicy:
+            EventBusName: !Ref EventBus
+      Events:
+        OrdersStream:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt OrdersTable.StreamArn
+            StartingPosition: TRIM_HORIZON
+            BatchSize: 10
+            BisectBatchOnFunctionError: true
+            MaximumRetryAttempts: 5
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"eventName": ["INSERT"]}'
+            DestinationConfig:
+              OnFailure:
+                Type: SQS
+                Destination: !GetAtt OutboxFailureQueue.Arn
+
+  OrdersOutboxLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-orders-outbox
+      RetentionInDays: 14
+
 Outputs:
+  ApiUrl:
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/api
   UserPoolId:
     Value: !Ref UserPool
   UserPoolClientId:

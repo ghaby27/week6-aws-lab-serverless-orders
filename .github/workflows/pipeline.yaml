@@ -1,4 +1,5 @@
-# SAM pipeline: every push to main is built once and deployed to test.
+# SAM pipeline: every push to main is tested and built once (ci.yml),
+# then deployed to test.
 # Production is deployed from the same build only when run by hand
 # (Actions > pipeline > Run workflow > deploy_prod).
 #
@@ -46,28 +47,13 @@ env:
   PROD_ARTIFACTS_BUCKET: aws-sam-cli-managed-prod-pipeline--artifactsbucket-iihbbe7kwgtd
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: aws-actions/setup-sam@v2
-        with:
-          use-installer: true
-      - name: Validate
-        run: sam validate --lint --region "$TEST_REGION"
-      - name: Build
-        run: sam build
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sam-build
-          path: .aws-sam/build
-          include-hidden-files: true
+  # Stage 1: unit tests, validation and the build (ci.yml). Nothing below
+  # runs unless it passes, and the artifact it uploads is what gets deployed.
+  ci:
+    uses: ./.github/workflows/ci.yml
 
   deploy-test:
-    needs: build
+    needs: ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
