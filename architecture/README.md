@@ -26,11 +26,5 @@ Each diagram reads top to bottom. The source for all four is one draw.io file wi
 
 | File | Purpose |
 |------|---------|
-| `architecture.drawio` | Source for all four diagrams (one page each). Open it in draw.io or at app.diagrams.net. |
-| `build-diagram.ps1` | Generates `architecture.drawio`. Edit it, then run it again rather than editing the XML by hand. |
-| `export-png.ps1` | Exports each page to the numbered PNGs with headless Edge. |
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File architecture/build-diagram.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File architecture/export-png.ps1
-```
+| `architecture.drawio` | Source for all four diagrams (one page each). Open it in draw.io or at app.diagrams.net, edit it there, and export each page to the matching PNG (File > Export as > PNG). |
+| `01-…04-*.png` | The four pages as images, for reading on GitHub. |
