@@ -1,7 +1,7 @@
 # Architecture
 
 Serverless, event-driven order and delivery service for Onward Logistics (Week 6).
-Each diagram reads top to bottom. The source for all four is one draw.io file with one page per diagram.
+Each diagram reads top to bottom.
 
 | # | Diagram | Shows |
 |---|---------|-------|
@@ -21,10 +21,3 @@ Each diagram reads top to bottom. The source for all four is one draw.io file wi
 | Order-status updater | The customer email is not affected | The order shows Delivered |
 | A message that always fails | Other messages keep flowing | After 3 tries it moves to the DLQ, the alarm emails the owner, and it is redriven after the fix |
 | API crashes right after saving | The outbox Lambda reads the table's stream | The saved order is still announced (outbox) |
-
-## Files
-
-| File | Purpose |
-|------|---------|
-| `architecture.drawio` | Source for all four diagrams (one page each). Open it in draw.io or at app.diagrams.net, edit it there, and export each page to the matching PNG (File > Export as > PNG). |
-| `01-…04-*.png` | The four pages as images, for reading on GitHub. |
