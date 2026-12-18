@@ -1,0 +1,7 @@
+version: 0.2
+# Publish frontend/ to the stage's Amplify app. Runs after that stage's stack
+# is deployed, so the site always matches the API it talks to.
+phases:
+  build:
+    commands:
+      - bash pipeline/publish-web.sh

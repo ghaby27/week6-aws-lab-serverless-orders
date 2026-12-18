@@ -1,0 +1,27 @@
+version: 0.2
+# Build once, then upload the code to each stage's artifacts bucket (Lambda
+# reads code from a bucket in its own Region). sam package only uploads and
+# writes packaged-<stage>.yaml; CloudFormation does the deploying.
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+    commands:
+      - sam --version || pip install --quiet aws-sam-cli
+  build:
+    commands:
+      - sam build --template ${SAM_TEMPLATE}
+      - . ./pipeline/assume-role.sh ${TESTING_PIPELINE_EXECUTION_ROLE} test-package
+      - sam package --s3-bucket ${TESTING_ARTIFACT_BUCKET}
+                    --region ${TESTING_REGION}
+                    --output-template-file packaged-test.yaml
+      - . ./pipeline/assume-role.sh ${PROD_PIPELINE_EXECUTION_ROLE} prod-package
+      - sam package --s3-bucket ${PROD_ARTIFACT_BUCKET}
+                    --region ${PROD_REGION}
+                    --output-template-file packaged-prod.yaml
+artifacts:
+  files:
+    - packaged-test.yaml
+    - packaged-prod.yaml
+    - pipeline/**/*
+    - frontend/**/*

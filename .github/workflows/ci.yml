@@ -1,9 +1,7 @@
-# CI: unit tests, template validation and the SAM build. Nothing is deployed.
-#
-# Runs on every pull request and on pushes to branches other than main.
-# On main, pipeline.yaml calls this workflow as its first stage, so nothing is
-# released unless these checks pass, and the build that was tested is the one
-# that is deployed.
+# CI: unit tests, template validation and the SAM build, as a quick check on
+# pull requests and branches. It has no access to AWS and deploys nothing:
+# releases run in AWS CodePipeline (codepipeline.yaml), which repeats these
+# checks before anything is deployed.
 
 name: ci
 
@@ -11,7 +9,6 @@ on:
   pull_request:
   push:
     branches-ignore: [main]
-  workflow_call:
 
 permissions:
   contents: read
@@ -40,9 +37,3 @@ jobs:
         run: sam validate --lint --region eu-west-1
       - name: Build
         run: sam build
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sam-build
-          path: .aws-sam/build
-          include-hidden-files: true
-          retention-days: 7

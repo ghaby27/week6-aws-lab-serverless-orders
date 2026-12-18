@@ -1,7 +1,7 @@
 """Create rider accounts. Riders cannot sign themselves up; Onward runs this.
 
     python scripts/seed_riders.py rider1@example.com rider2@example.com \
-        --stack onward-test-orders --region eu-west-1 --profile onward-logistics
+        --stack onward-test-orders --region eu-west-1 [--profile <profile>]
 
 For each address it:
   1. creates the Cognito user. Cognito generates a temporary password and

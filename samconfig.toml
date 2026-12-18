@@ -4,8 +4,8 @@ version = 0.1
 # parameter differ. Email addresses are read from SSM Parameter Store in each
 # Region (see README), so nothing personal or secret lives in this file.
 #
-# The pipeline adds the artifacts bucket and CloudFormation role for each stage.
-# By hand: sam deploy --config-env test --profile onward-logistics --resolve-s3
+# Releases go through the pipeline (codepipeline.yaml); this file is for deploying by hand:
+#   sam deploy --config-env test --resolve-s3 [--profile <profile>]
 
 [default.global.parameters]
 stack_name = "onward-test-orders"

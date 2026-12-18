@@ -1,0 +1,527 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Onward Logistics - release pipeline (Week 6). Generated with
+  `sam pipeline init` (AWS CodePipeline, two-stage template) and adapted.
+
+# GitHub only holds the code. On every push to main this pipeline, inside AWS:
+#   Source          pulls main through a CodeConnections link
+#   UpdatePipeline  applies this file to itself, so the pipeline is defined in code
+#   UnitTest        unit tests and template lint
+#   BuildAndPackage sam build once; sam package uploads the code for each Region
+#   DeployTest      CloudFormation deploys the test stack, then the site is published
+#   DeployProd      the same package to production; the way in is switched off
+#                   below, so production stays undeployed until it is switched on
+#
+# Nothing account-specific is written here: the role ARNs, bucket names and
+# repository are read from SSM Parameter Store when the stack is deployed.
+#
+# One-time setup (pipeline Region):
+#   sam deploy -t codepipeline.yaml --stack-name onward-pipeline \
+#     --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM --region <pipeline-region>
+# then complete the pending connection in the console (Developer Tools >
+# Connections), which links it to GitHub without any token.
+
+Parameters:
+  FullRepositoryId:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /onward/pipeline/repository
+  MainGitBranch:
+    Type: String
+    Default: main
+  SamTemplate:
+    Type: String
+    Default: template.yaml
+  TestingRegion:
+    Type: String
+    Default: eu-west-1
+  TestingStackName:
+    Type: String
+    Default: onward-test-orders
+  TestingPipelineExecutionRole:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /onward/pipeline/test/pipeline-role
+  TestingCloudFormationExecutionRole:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /onward/pipeline/test/cloudformation-role
+  TestingArtifactBucket:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /onward/pipeline/test/artifacts-bucket
+  ProdRegion:
+    Type: String
+    Default: eu-central-1
+  ProdStackName:
+    Type: String
+    Default: onward-prod-orders
+  ProdPipelineExecutionRole:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /onward/pipeline/prod/pipeline-role
+  ProdCloudFormationExecutionRole:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /onward/pipeline/prod/cloudformation-role
+  ProdArtifactBucket:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /onward/pipeline/prod/artifacts-bucket
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # Source: a CodeConnections link to GitHub. Created PENDING; a person
+  # approves it once in the console. No token is stored anywhere.
+  # ---------------------------------------------------------------------------
+  CodeStarConnection:
+    Type: AWS::CodeStarConnections::Connection
+    Properties:
+      ConnectionName: onward-github
+      ProviderType: GitHub
+
+  # ---------------------------------------------------------------------------
+  # Pipeline
+  # ---------------------------------------------------------------------------
+  Pipeline:
+    Type: AWS::CodePipeline::Pipeline
+    Properties:
+      Name: onward-orders
+      PipelineType: V2
+      RoleArn: !GetAtt CodePipelineExecutionRole.Arn
+      RestartExecutionOnUpdate: true
+      # Each Region a CloudFormation action runs in needs its own artifact store.
+      ArtifactStores:
+        - Region: !Ref AWS::Region
+          ArtifactStore:
+            Type: S3
+            Location: !Ref PipelineArtifactsBucket
+        - Region: !Ref ProdRegion
+          ArtifactStore:
+            Type: S3
+            Location: !Ref ProdArtifactBucket
+      # Production is part of the pipeline but its way in is closed. Remove this
+      # entry (and push) to let releases flow on to production.
+      DisableInboundStageTransitions:
+        - StageName: DeployProd
+          Reason: Production is not deployed in this lab.
+      Stages:
+        - Name: Source
+          Actions:
+            - Name: SourceCodeRepo
+              ActionTypeId:
+                Category: Source
+                Owner: AWS
+                Provider: CodeStarSourceConnection
+                Version: "1"
+              Configuration:
+                ConnectionArn: !Ref CodeStarConnection
+                FullRepositoryId: !Ref FullRepositoryId
+                BranchName: !Ref MainGitBranch
+              OutputArtifacts:
+                - Name: SourceCodeAsZip
+
+        - Name: UpdatePipeline
+          Actions:
+            - Name: CreateChangeSet
+              ActionTypeId:
+                Category: Deploy
+                Owner: AWS
+                Provider: CloudFormation
+                Version: "1"
+              Configuration:
+                ActionMode: CHANGE_SET_REPLACE
+                RoleArn: !GetAtt PipelineStackCloudFormationExecutionRole.Arn
+                StackName: !Ref AWS::StackName
+                ChangeSetName: !Sub ${AWS::StackName}-ChangeSet
+                TemplatePath: SourceCodeAsZip::codepipeline.yaml
+                Capabilities: CAPABILITY_IAM,CAPABILITY_NAMED_IAM
+              InputArtifacts:
+                - Name: SourceCodeAsZip
+              RunOrder: 1
+            - Name: ExecuteChangeSet
+              ActionTypeId:
+                Category: Deploy
+                Owner: AWS
+                Provider: CloudFormation
+                Version: "1"
+              Configuration:
+                ActionMode: CHANGE_SET_EXECUTE
+                RoleArn: !GetAtt PipelineStackCloudFormationExecutionRole.Arn
+                StackName: !Ref AWS::StackName
+                ChangeSetName: !Sub ${AWS::StackName}-ChangeSet
+              RunOrder: 2
+
+        - Name: UnitTest
+          Actions:
+            - Name: UnitTest
+              ActionTypeId:
+                Category: Build
+                Owner: AWS
+                Provider: CodeBuild
+                Version: "1"
+              Configuration:
+                ProjectName: !Ref CodeBuildProjectUnitTest
+              InputArtifacts:
+                - Name: SourceCodeAsZip
+
+        - Name: BuildAndPackage
+          Actions:
+            - Name: CodeBuild
+              ActionTypeId:
+                Category: Build
+                Owner: AWS
+                Provider: CodeBuild
+                Version: "1"
+              Configuration:
+                ProjectName: !Ref CodeBuildProjectBuildAndPackage
+              InputArtifacts:
+                - Name: SourceCodeAsZip
+              OutputArtifacts:
+                - Name: BuildArtifactAsZip
+
+        # CloudFormation itself deploys the packaged template; no `sam deploy`.
+        - Name: DeployTest
+          Actions:
+            - Name: DeployTest
+              ActionTypeId:
+                Category: Deploy
+                Owner: AWS
+                Provider: CloudFormation
+                Version: "1"
+              Region: !Ref TestingRegion
+              Configuration:
+                ActionMode: CREATE_UPDATE
+                StackName: !Ref TestingStackName
+                TemplatePath: BuildArtifactAsZip::packaged-test.yaml
+                TemplateConfiguration: BuildArtifactAsZip::pipeline/test.json
+                Capabilities: CAPABILITY_IAM,CAPABILITY_AUTO_EXPAND
+                RoleArn: !Ref TestingCloudFormationExecutionRole
+              InputArtifacts:
+                - Name: BuildArtifactAsZip
+              RunOrder: 1
+            - Name: PublishWebTest
+              ActionTypeId:
+                Category: Build
+                Owner: AWS
+                Provider: CodeBuild
+                Version: "1"
+              Configuration:
+                ProjectName: !Ref CodeBuildProjectPublishWeb
+                EnvironmentVariables: !Sub |
+                  [
+                    {"name": "STACK_NAME", "value": "${TestingStackName}"},
+                    {"name": "STACK_REGION", "value": "${TestingRegion}"}
+                  ]
+              InputArtifacts:
+                - Name: BuildArtifactAsZip
+              RunOrder: 2
+
+        - Name: DeployProd
+          Actions:
+            - Name: DeployProd
+              ActionTypeId:
+                Category: Deploy
+                Owner: AWS
+                Provider: CloudFormation
+                Version: "1"
+              Region: !Ref ProdRegion
+              Configuration:
+                ActionMode: CREATE_UPDATE
+                StackName: !Ref ProdStackName
+                TemplatePath: BuildArtifactAsZip::packaged-prod.yaml
+                TemplateConfiguration: BuildArtifactAsZip::pipeline/prod.json
+                Capabilities: CAPABILITY_IAM,CAPABILITY_AUTO_EXPAND
+                RoleArn: !Ref ProdCloudFormationExecutionRole
+              InputArtifacts:
+                - Name: BuildArtifactAsZip
+              RunOrder: 1
+            - Name: PublishWebProd
+              ActionTypeId:
+                Category: Build
+                Owner: AWS
+                Provider: CodeBuild
+                Version: "1"
+              Configuration:
+                ProjectName: !Ref CodeBuildProjectPublishWeb
+                EnvironmentVariables: !Sub |
+                  [
+                    {"name": "STACK_NAME", "value": "${ProdStackName}"},
+                    {"name": "STACK_REGION", "value": "${ProdRegion}"}
+                  ]
+              InputArtifacts:
+                - Name: BuildArtifactAsZip
+              RunOrder: 2
+
+  PipelineArtifactsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-artifacts
+            Status: Enabled
+            ExpirationInDays: 30
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 7
+
+  PipelineArtifactsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref PipelineArtifactsBucket
+      PolicyDocument:
+        Statement:
+          - Effect: Deny
+            Action: "s3:*"
+            Principal: "*"
+            Resource:
+              - !Sub ${PipelineArtifactsBucket.Arn}/*
+              - !GetAtt PipelineArtifactsBucket.Arn
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+
+  # ---------------------------------------------------------------------------
+  # Roles
+  # ---------------------------------------------------------------------------
+  CodePipelineExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Action: sts:AssumeRole
+            Effect: Allow
+            Principal:
+              Service: codepipeline.amazonaws.com
+      Policies:
+        - PolicyName: PassDeployRoles
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource:
+                  - !GetAtt PipelineStackCloudFormationExecutionRole.Arn
+                  - !Ref TestingCloudFormationExecutionRole
+                  - !Ref ProdCloudFormationExecutionRole
+        - PolicyName: UseConnection
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - codestar-connections:UseConnection
+                  - codeconnections:UseConnection
+                Resource: !Ref CodeStarConnection
+        - PolicyName: ArtifactStores
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetBucketAcl, s3:GetBucketLocation, s3:GetBucketVersioning]
+                Resource:
+                  - !GetAtt PipelineArtifactsBucket.Arn
+                  - !Sub arn:${AWS::Partition}:s3:::${ProdArtifactBucket}
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+                Resource:
+                  - !Sub ${PipelineArtifactsBucket.Arn}/*
+                  - !Sub arn:${AWS::Partition}:s3:::${ProdArtifactBucket}/*
+        - PolicyName: BuildsAndStacks
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [codebuild:StartBuild, codebuild:BatchGetBuilds]
+                Resource:
+                  - !GetAtt CodeBuildProjectUnitTest.Arn
+                  - !GetAtt CodeBuildProjectBuildAndPackage.Arn
+                  - !GetAtt CodeBuildProjectPublishWeb.Arn
+              - Effect: Allow
+                Action:
+                  - cloudformation:CreateStack
+                  - cloudformation:UpdateStack
+                  - cloudformation:DeleteStack
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:SetStackPolicy
+                  - cloudformation:ValidateTemplate
+                Resource:
+                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AWS::StackName}/*
+                  - !Sub arn:${AWS::Partition}:cloudformation:${TestingRegion}:${AWS::AccountId}:stack/${TestingStackName}/*
+                  - !Sub arn:${AWS::Partition}:cloudformation:${ProdRegion}:${AWS::AccountId}:stack/${ProdStackName}/*
+
+  # Used only by UpdatePipeline, so the pipeline can update itself.
+  PipelineStackCloudFormationExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Action: sts:AssumeRole
+            Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+      Policies:
+        - PolicyName: GrantCloudFormationFullAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: "*"
+                Resource: "*"
+
+  # The bootstrap stacks' pipeline execution roles trust this role (and only
+  # this role), so it can package code into each stage's artifacts bucket.
+  CodeBuildServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Tags:
+        - Key: Role
+          Value: aws-sam-pipeline-codebuild-service-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Action: sts:AssumeRole
+            Effect: Allow
+            Principal:
+              Service: codebuild.amazonaws.com
+      Policies:
+        - PolicyName: CodeBuildLogs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${CodeBuildLogs.Arn}
+        - PolicyName: CodeBuildArtifactsBucket
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+                Resource: !Sub ${PipelineArtifactsBucket.Arn}/*
+        - PolicyName: AssumeStagePipelineExecutionRoles
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource:
+                  - !Ref TestingPipelineExecutionRole
+                  - !Ref ProdPipelineExecutionRole
+        - PolicyName: PublishWebsite
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource:
+                  - !Sub arn:${AWS::Partition}:cloudformation:${TestingRegion}:${AWS::AccountId}:stack/${TestingStackName}/*
+                  - !Sub arn:${AWS::Partition}:cloudformation:${ProdRegion}:${AWS::AccountId}:stack/${ProdStackName}/*
+              - Effect: Allow
+                Action: [amplify:CreateDeployment, amplify:StartDeployment, amplify:GetJob]
+                Resource:
+                  - !Sub arn:${AWS::Partition}:amplify:${TestingRegion}:${AWS::AccountId}:apps/*
+                  - !Sub arn:${AWS::Partition}:amplify:${ProdRegion}:${AWS::AccountId}:apps/*
+
+  # ---------------------------------------------------------------------------
+  # CodeBuild projects
+  # ---------------------------------------------------------------------------
+  CodeBuildLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/codebuild/onward-pipeline
+      RetentionInDays: 14
+
+  CodeBuildProjectUnitTest:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: onward-unit-test
+      Artifacts:
+        Type: CODEPIPELINE
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Ref CodeBuildLogs
+      ServiceRole: !GetAtt CodeBuildServiceRole.Arn
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: pipeline/buildspec_unit_test.yml
+
+  CodeBuildProjectBuildAndPackage:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: onward-build-package
+      Artifacts:
+        Type: CODEPIPELINE
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+        EnvironmentVariables:
+          - Name: SAM_TEMPLATE
+            Value: !Ref SamTemplate
+          - Name: TESTING_REGION
+            Value: !Ref TestingRegion
+          - Name: PROD_REGION
+            Value: !Ref ProdRegion
+          - Name: TESTING_PIPELINE_EXECUTION_ROLE
+            Value: !Ref TestingPipelineExecutionRole
+          - Name: PROD_PIPELINE_EXECUTION_ROLE
+            Value: !Ref ProdPipelineExecutionRole
+          - Name: TESTING_ARTIFACT_BUCKET
+            Value: !Ref TestingArtifactBucket
+          - Name: PROD_ARTIFACT_BUCKET
+            Value: !Ref ProdArtifactBucket
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Ref CodeBuildLogs
+      ServiceRole: !GetAtt CodeBuildServiceRole.Arn
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: pipeline/buildspec_build_package.yml
+
+  CodeBuildProjectPublishWeb:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: onward-publish-web
+      Artifacts:
+        Type: CODEPIPELINE
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Ref CodeBuildLogs
+      ServiceRole: !GetAtt CodeBuildServiceRole.Arn
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: pipeline/buildspec_publish_web.yml
+
+Outputs:
+  CodeStarConnectionArn:
+    Description: Approve this connection once in the console to link GitHub.
+    Value: !Ref CodeStarConnection
+  CodeBuildServiceRoleArn:
+    Description: The bootstrap stacks' pipeline execution roles trust this role.
+    Value: !GetAtt CodeBuildServiceRole.Arn
+  PipelineName:
+    Value: !Ref Pipeline

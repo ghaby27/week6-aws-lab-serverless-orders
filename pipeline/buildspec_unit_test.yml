@@ -1,0 +1,13 @@
+version: 0.2
+# Unit tests and template lint. Nothing is built or deployed if this fails.
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+    commands:
+      - pip install --quiet -r requirements-dev.txt
+      - sam --version || pip install --quiet aws-sam-cli
+  build:
+    commands:
+      - python -m pytest -q tests
+      - sam validate --lint --template ${SAM_TEMPLATE:-template.yaml} --region ${AWS_REGION}

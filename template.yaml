@@ -18,20 +18,8 @@ Parameters:
     Type: AWS::SSM::Parameter::Value<String>
     Default: /onward/orders/alarm-email
     Description: SSM parameter holding the address told when work is set aside.
-  HostFrontend:
-    Type: String
-    AllowedValues: ["true", "false"]
-    Default: "false"
-    Description: >-
-      Host the web app on Amplify. Turn on only once the GitHub token is stored
-      in Secrets Manager as onward/<Env>/github-token (never in this repository).
-  RepositoryUrl:
-    Type: String
-    Default: https://github.com/ghaby27/week6-aws-lab-serverless-orders
-    Description: Repository Amplify builds the web app from.
 
 Conditions:
-  HasFrontend: !Equals [!Ref HostFrontend, "true"]
   IsTest: !Equals [!Ref Env, test]
 
 Globals:
@@ -214,17 +202,13 @@ Resources:
               SSEAlgorithm: AES256
       CorsConfiguration:
         CorsRules:
-          # The browser uploads with a presigned POST form. Only the hosted web
-          # app may do this (plus a local copy of it in test). Until the app is
-          # hosted, any origin, since the signed form is the real guard.
+          # The browser uploads with a presigned POST form, and only from the
+          # hosted web app (plus a local copy of it in test).
           - AllowedMethods: [POST]
             AllowedOrigins: !If
-              - HasFrontend
-              - !If
-                - IsTest
-                - [!Sub "https://main.${WebApp.DefaultDomain}", "http://localhost:5173"]
-                - [!Sub "https://main.${WebApp.DefaultDomain}"]
-              - ["*"]
+              - IsTest
+              - [!Sub "https://main.${WebApp.DefaultDomain}", "http://localhost:5173"]
+              - [!Sub "https://main.${WebApp.DefaultDomain}"]
             AllowedHeaders: ["*"]
             MaxAge: 3000
 
@@ -872,38 +856,15 @@ Resources:
       RetentionInDays: 14
 
   # ---------------------------------------------------------------------------
-  # Web app on Amplify Hosting, built from this repository's main branch.
-  # The GitHub token is read from Secrets Manager at deploy time with a dynamic
-  # reference, so it never appears in this file, the repository or the logs.
+  # Web app on Amplify Hosting. It is not linked to GitHub: the release
+  # pipeline publishes frontend/ to it after this stack is deployed, so no
+  # repository token exists anywhere.
   # ---------------------------------------------------------------------------
   WebApp:
     Type: AWS::Amplify::App
-    Condition: HasFrontend
     Properties:
       Name: !Sub onward-${Env}-web
-      Repository: !Ref RepositoryUrl
-      AccessToken: !Sub "{{resolve:secretsmanager:onward/${Env}/github-token}}"
       Platform: WEB
-      EnvironmentVariables:
-        - Name: ONWARD_API_URL
-          Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/api
-        - Name: ONWARD_REGION
-          Value: !Ref AWS::Region
-        - Name: ONWARD_CLIENT_ID
-          Value: !Ref UserPoolClient
-      # config.js is written from the stack's own outputs, so the same files
-      # serve test and prod.
-      BuildSpec: |
-        version: 1
-        frontend:
-          phases:
-            build:
-              commands:
-                - printf 'window.ONWARD = {"apiUrl": "%s", "region": "%s", "clientId": "%s"};\n' "$ONWARD_API_URL" "$ONWARD_REGION" "$ONWARD_CLIENT_ID" > frontend/config.js
-          artifacts:
-            baseDirectory: frontend
-            files:
-              - '**/*'
       CustomHeaders: |
         customHeaders:
           - pattern: '**/*'
@@ -921,7 +882,6 @@ Resources:
 
   WebBranch:
     Type: AWS::Amplify::Branch
-    Condition: HasFrontend
     Properties:
       AppId: !GetAtt WebApp.AppId
       BranchName: main
@@ -930,8 +890,9 @@ Resources:
 
 Outputs:
   WebUrl:
-    Condition: HasFrontend
     Value: !Sub https://main.${WebApp.DefaultDomain}
+  WebAppId:
+    Value: !GetAtt WebApp.AppId
   ApiUrl:
     Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/api
   UserPoolId:
