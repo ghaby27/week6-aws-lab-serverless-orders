@@ -1,0 +1,490 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Onward Logistics - serverless order and delivery service (Week 6)
+
+# One template for both environments. test deploys to eu-west-1 and prod to
+# eu-central-1 (see samconfig.toml); only the Env parameter changes.
+
+Parameters:
+  Env:
+    Type: String
+    AllowedValues: [test, prod]
+    Description: Environment name, used in every resource name.
+  SenderEmail:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /onward/orders/sender-email
+    Description: SSM parameter holding the address customer emails are sent from.
+  AlarmEmail:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /onward/orders/alarm-email
+    Description: SSM parameter holding the address told when work is set aside.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [arm64]
+    MemorySize: 256
+    Timeout: 10
+    Environment:
+      Variables:
+        ENV: !Ref Env
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # Identity: customers sign themselves up, riders are seeded by a script.
+  # ---------------------------------------------------------------------------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub onward-${Env}-users
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: false
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      LambdaConfig:
+        PostConfirmation: !GetAtt PostConfirmationFunction.Arn
+
+  CustomersGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId: !Ref UserPool
+      GroupName: customers
+      Description: Joined automatically on sign-up
+
+  RidersGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId: !Ref UserPool
+      GroupName: riders
+      Description: Created by Onward only, never by sign-up
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub onward-${Env}-web
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+
+  PostConfirmationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-post-confirmation
+      CodeUri: src/post_confirmation/
+      Handler: app.handler
+      Environment:
+        Variables:
+          CUSTOMERS_GROUP: customers
+      Policies:
+        - Statement:
+            # The pool ARN cannot be referenced here (the pool refers to this
+            # function), so the action is limited to pools in this account and Region.
+            - Effect: Allow
+              Action: cognito-idp:AdminAddUserToGroup
+              Resource: !Sub arn:${AWS::Partition}:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
+            - Effect: Allow
+              Action: ses:CreateEmailIdentity
+              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*
+
+  PostConfirmationLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-post-confirmation
+      RetentionInDays: 14
+
+  PostConfirmationPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt PostConfirmationFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt UserPool.Arn
+
+  # ---------------------------------------------------------------------------
+  # Data: each service owns its table. Streams feed the outbox functions.
+  # ---------------------------------------------------------------------------
+  OrdersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub onward-${Env}-orders
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: orderId, AttributeType: S }
+        - { AttributeName: customerId, AttributeType: S }
+        - { AttributeName: createdAt, AttributeType: S }
+      KeySchema:
+        - { AttributeName: orderId, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: byCustomer
+          KeySchema:
+            - { AttributeName: customerId, KeyType: HASH }
+            - { AttributeName: createdAt, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      SSESpecification:
+        SSEEnabled: true
+
+  # Holds no customer email or name: riders only need to know what to deliver.
+  DeliveriesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub onward-${Env}-deliveries
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: orderId, AttributeType: S }
+        - { AttributeName: status, AttributeType: S }
+        - { AttributeName: createdAt, AttributeType: S }
+      KeySchema:
+        - { AttributeName: orderId, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: byStatus
+          KeySchema:
+            - { AttributeName: status, KeyType: HASH }
+            - { AttributeName: createdAt, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      SSESpecification:
+        SSEEnabled: true
+
+  # One row per (event, consumer) that has acted, so a repeat does nothing.
+  SentLogTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub onward-${Env}-sent-log
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: eventKey, AttributeType: S }
+      KeySchema:
+        - { AttributeName: eventKey, KeyType: HASH }
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  PhotosBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub onward-${Env}-photos-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      CorsConfiguration:
+        CorsRules:
+          # Narrowed to the Amplify domain once the frontend is added.
+          - AllowedMethods: [PUT]
+            AllowedOrigins: ["*"]
+            AllowedHeaders: ["*"]
+            MaxAge: 3000
+
+  PhotosBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref PhotosBucket
+      PolicyDocument:
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt PhotosBucket.Arn
+              - !Sub ${PhotosBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # ---------------------------------------------------------------------------
+  # Events: the bus, its archive for replay, and one rule per consumer queue.
+  # ---------------------------------------------------------------------------
+  EventBus:
+    Type: AWS::Events::EventBus
+    Properties:
+      Name: !Sub onward-${Env}-events
+
+  EventArchive:
+    Type: AWS::Events::Archive
+    Properties:
+      ArchiveName: !Sub onward-${Env}-events-archive
+      SourceArn: !GetAtt EventBus.Arn
+      RetentionDays: 14
+      EventPattern:
+        source: [onward.orders, onward.deliveries]
+
+  OrderPlacedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub onward-${Env}-order-placed
+      EventBusName: !Ref EventBus
+      EventPattern:
+        source: [onward.orders]
+        detail-type: [OrderPlaced]
+      Targets:
+        - Id: rider-alerts
+          Arn: !GetAtt RiderAlertsQueue.Arn
+        - Id: delivery-intake
+          Arn: !GetAtt DeliveryIntakeQueue.Arn
+
+  OrderDeliveredRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub onward-${Env}-order-delivered
+      EventBusName: !Ref EventBus
+      EventPattern:
+        source: [onward.deliveries]
+        detail-type: [OrderDelivered]
+      Targets:
+        - Id: customer-alerts
+          Arn: !GetAtt CustomerAlertsQueue.Arn
+        - Id: order-status
+          Arn: !GetAtt OrderStatusQueue.Arn
+
+  # ---------------------------------------------------------------------------
+  # Queues: one per consumer, each with a dead-letter queue. Messages are kept
+  # 14 days, moved aside after 3 failed tries, and the visibility timeout is six
+  # times the function timeout (10 s).
+  # ---------------------------------------------------------------------------
+  RiderAlertsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-rider-alerts
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 60
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt RiderAlertsDlq.Arn
+        maxReceiveCount: 3
+
+  RiderAlertsDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-rider-alerts-dlq
+      MessageRetentionPeriod: 1209600
+
+  DeliveryIntakeQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-delivery-intake
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 60
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeliveryIntakeDlq.Arn
+        maxReceiveCount: 3
+
+  DeliveryIntakeDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-delivery-intake-dlq
+      MessageRetentionPeriod: 1209600
+
+  CustomerAlertsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-customer-alerts
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 60
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt CustomerAlertsDlq.Arn
+        maxReceiveCount: 3
+
+  CustomerAlertsDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-customer-alerts-dlq
+      MessageRetentionPeriod: 1209600
+
+  OrderStatusQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-order-status
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 60
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrderStatusDlq.Arn
+        maxReceiveCount: 3
+
+  OrderStatusDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-order-status-dlq
+      MessageRetentionPeriod: 1209600
+
+  # Where both outbox functions record a stream batch they could not publish.
+  OutboxFailureQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-outbox-failures
+      MessageRetentionPeriod: 1209600
+
+  # Only the two rules may send to the consumer queues.
+  ConsumerQueuesPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref RiderAlertsQueue
+        - !Ref DeliveryIntakeQueue
+        - !Ref CustomerAlertsQueue
+        - !Ref OrderStatusQueue
+      PolicyDocument:
+        Statement:
+          - Sid: AllowOrderPlacedRule
+            Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sqs:SendMessage
+            Resource:
+              - !GetAtt RiderAlertsQueue.Arn
+              - !GetAtt DeliveryIntakeQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt OrderPlacedRule.Arn
+          - Sid: AllowOrderDeliveredRule
+            Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sqs:SendMessage
+            Resource:
+              - !GetAtt CustomerAlertsQueue.Arn
+              - !GetAtt OrderStatusQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt OrderDeliveredRule.Arn
+
+  # ---------------------------------------------------------------------------
+  # Notifications: one topic every rider subscribes to, and one for alarms.
+  # ---------------------------------------------------------------------------
+  RidersTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub onward-${Env}-riders
+
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub onward-${Env}-alarms
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlarmEmail
+
+  # Customer emails come from this address. SES emails it a verification link.
+  SenderIdentity:
+    Type: AWS::SES::EmailIdentity
+    Properties:
+      EmailIdentity: !Ref SenderEmail
+
+  # ---------------------------------------------------------------------------
+  # Alarms: someone is told as soon as any message is set aside.
+  # ---------------------------------------------------------------------------
+  RiderAlertsDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub onward-${Env}-rider-alerts-dlq
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{ Name: QueueName, Value: !GetAtt RiderAlertsDlq.QueueName }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  DeliveryIntakeDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub onward-${Env}-delivery-intake-dlq
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{ Name: QueueName, Value: !GetAtt DeliveryIntakeDlq.QueueName }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  CustomerAlertsDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub onward-${Env}-customer-alerts-dlq
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{ Name: QueueName, Value: !GetAtt CustomerAlertsDlq.QueueName }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  OrderStatusDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub onward-${Env}-order-status-dlq
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{ Name: QueueName, Value: !GetAtt OrderStatusDlq.QueueName }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  OutboxFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub onward-${Env}-outbox-failures
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{ Name: QueueName, Value: !GetAtt OutboxFailureQueue.QueueName }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+Outputs:
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  EventBusName:
+    Value: !Ref EventBus
+  OrdersTableName:
+    Value: !Ref OrdersTable
+  DeliveriesTableName:
+    Value: !Ref DeliveriesTable
+  PhotosBucketName:
+    Value: !Ref PhotosBucket
+  RidersTopicArn:
+    Value: !Ref RidersTopic

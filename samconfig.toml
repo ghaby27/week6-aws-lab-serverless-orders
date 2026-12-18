@@ -1,0 +1,36 @@
+version = 0.1
+
+# Two environments from the same template. Only the Region, stack name and Env
+# parameter differ. Email addresses are read from SSM Parameter Store in each
+# Region (see README), so nothing personal or secret lives in this file.
+#
+# The pipeline adds the artifacts bucket and CloudFormation role for each stage.
+# By hand: sam deploy --config-env test --profile onward-logistics --resolve-s3
+
+[default.global.parameters]
+stack_name = "onward-test-orders"
+
+[default.build.parameters]
+cached = true
+parallel = true
+
+[default.validate.parameters]
+lint = true
+
+[test.deploy.parameters]
+stack_name = "onward-test-orders"
+region = "eu-west-1"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = false
+fail_on_empty_changeset = false
+parameter_overrides = "Env=test"
+tags = "Project=\"onward\" Owner=\"Gabriel Anyaele\" Environment=\"test\""
+
+[prod.deploy.parameters]
+stack_name = "onward-prod-orders"
+region = "eu-central-1"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+fail_on_empty_changeset = false
+parameter_overrides = "Env=prod"
+tags = "Project=\"onward\" Owner=\"Gabriel Anyaele\" Environment=\"prod\""

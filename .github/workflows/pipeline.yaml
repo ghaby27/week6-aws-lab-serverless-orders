@@ -1,0 +1,116 @@
+# SAM pipeline: every push to main is built once and deployed to test.
+# Production is deployed from the same build only when run by hand
+# (Actions > pipeline > Run workflow > deploy_prod).
+#
+# AWS access is over GitHub OIDC: no access keys are stored anywhere.
+# The roles and buckets below were created by `sam pipeline bootstrap`
+# (stacks aws-sam-cli-managed-<stage>-pipeline-resources). They are
+# identifiers, not secrets. Jobs use no GitHub environment, because the
+# deploy roles trust the token of the main branch (repo:...:ref:refs/heads/main).
+
+name: pipeline
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "architecture/**"
+      - "**.md"
+  workflow_dispatch:
+    inputs:
+      deploy_prod:
+        description: Also deploy to production (eu-central-1)
+        type: boolean
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SAM_CLI_TELEMETRY: "0"
+  TEST_REGION: eu-west-1
+  TEST_PIPELINE_ROLE: arn:aws:iam::448049788660:role/aws-sam-cli-managed-test-pipe-PipelineExecutionRole-9OFksQXfwFJb
+  TEST_CFN_ROLE: arn:aws:iam::448049788660:role/aws-sam-cli-managed-test--CloudFormationExecutionRo-crODeCptPdl6
+  TEST_ARTIFACTS_BUCKET: aws-sam-cli-managed-test-pipeline--artifactsbucket-1c9r2fuimdgy
+  PROD_REGION: eu-central-1
+  PROD_PIPELINE_ROLE: arn:aws:iam::448049788660:role/aws-sam-cli-managed-prod-pipe-PipelineExecutionRole-OcBC3QXnWdNr
+  PROD_CFN_ROLE: arn:aws:iam::448049788660:role/aws-sam-cli-managed-prod--CloudFormationExecutionRo-E75C7cnaohWP
+  PROD_ARTIFACTS_BUCKET: aws-sam-cli-managed-prod-pipeline--artifactsbucket-iihbbe7kwgtd
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+      - name: Validate
+        run: sam validate --lint --region "$TEST_REGION"
+      - name: Build
+        run: sam build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam-build
+          path: .aws-sam/build
+          include-hidden-files: true
+
+  deploy-test:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: sam-build
+          path: .aws-sam/build
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.TEST_REGION }}
+          role-to-assume: ${{ env.TEST_PIPELINE_ROLE }}
+          role-session-name: test-deploy
+          role-duration-seconds: 3600
+      - name: Deploy to test
+        run: |
+          sam deploy --config-env test \
+            --s3-bucket "$TEST_ARTIFACTS_BUCKET" \
+            --role-arn "$TEST_CFN_ROLE" \
+            --no-confirm-changeset --no-fail-on-empty-changeset
+
+  deploy-prod:
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_prod
+    needs: deploy-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: sam-build
+          path: .aws-sam/build
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.PROD_REGION }}
+          role-to-assume: ${{ env.PROD_PIPELINE_ROLE }}
+          role-session-name: prod-deploy
+          role-duration-seconds: 3600
+      - name: Deploy to prod
+        run: |
+          sam deploy --config-env prod \
+            --s3-bucket "$PROD_ARTIFACTS_BUCKET" \
+            --role-arn "$PROD_CFN_ROLE" \
+            --no-confirm-changeset --no-fail-on-empty-changeset
